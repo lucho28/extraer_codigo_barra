@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lector de codigos de barra</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <main class="layout">
+    <section class="panel result-panel">
+      <h1>Lector de codigos de barra</h1>
+      <h2>Captura de pantalla</h2>
+      <p>Hace click en Capturar pantalla, elegi la pantalla o ventana en el aviso del navegador y el sistema intentara leer automaticamente el codigo de barra de 50 caracteres. Si no lo detecta, podes usar Seleccionar zona.</p>
+      <div class="capture-controls">
+        <button type="button" id="capture-start">Capturar pantalla</button>
+        <button type="button" id="capture-select" class="btn-secondary" style="display:none">Seleccionar zona</button>
+        <button type="button" id="capture-reset" class="btn-secondary" style="display:none">Nueva captura</button>
+      </div>
+      <p id="capture-status" class="empty-state">Todavia no hay captura.</p>
+      <div class="capture-stage" id="capture-stage" style="display:none">
+        <canvas id="capture-canvas"></canvas>
+      </div>
+      <ul id="capture-codes" class="code-list"></ul>
+    </section>
+  </main>
+
+  <div id="result-modal" class="result-modal" aria-hidden="true">
+    <div class="result-modal-card" role="dialog" aria-modal="true" aria-labelledby="result-modal-title">
+      <h3 id="result-modal-title">Codigo detectado</h3>
+      <p class="result-modal-subtitle">La lectura automatica encontro este valor:</p>
+      <ul id="result-modal-codes" class="code-list"></ul>
+      <div class="result-modal-actions">
+        <button type="button" id="result-modal-close" class="btn-secondary">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const captureStartBtn = document.getElementById('capture-start');
+    const captureSelectBtn = document.getElementById('capture-select');
+    const captureResetBtn = document.getElementById('capture-reset');
+    const captureStatus = document.getElementById('capture-status');
+    const captureStage = document.getElementById('capture-stage');
+    const captureCanvas = document.getElementById('capture-canvas');
+    const captureCodesList = document.getElementById('capture-codes');
+    const resultModal = document.getElementById('result-modal');
+    const resultModalCodes = document.getElementById('result-modal-codes');
+    const resultModalCloseBtn = document.getElementById('result-modal-close');
+    const captureCtx = captureCanvas.getContext('2d');
+
+    let baseImageData = null;
+    let isReading = false;
+    let selection = null;
+    let isDragging = false;
+    let dragStart = null;
+    let manualSelectionEnabled = false;
+
+    async function copyCode(value) {
+      try {
+        await navigator.clipboard.writeText(value);
+        return true;
+      } catch (error) {
+        return false;
+      }
+    }
+
+    function renderCaptureCodes(codes) {
+      captureCodesList.innerHTML = '';
+
+      if (!codes || codes.length === 0) {
+        return;
+      }
+
+      codes.forEach((code) => {
+        const li = document.createElement('li');
+        const text = document.createElement('span');
+        text.className = 'code-text';
+        text.textContent = code;
+
+        const copyButton = document.createElement('button');
+        copyButton.type = 'button';
+        copyButton.className = 'copy-btn';
+        copyButton.textContent = 'Copiar';
+        copyButton.addEventListener('click', async () => {
+          const originalText = copyButton.textContent;
+          const copied = await copyCode(code);
+          copyButton.textContent = copied ? 'Copiado' : 'No se pudo copiar';
+          setTimeout(() => {
+            copyButton.textContent = originalText;
+          }, 1200);
+        });
+
+        li.appendChild(text);
+        li.appendChild(copyButton);
+        captureCodesList.appendChild(li);
+      });
+    }
+
+    function closeResultModal() {
+      resultModal.setAttribute('aria-hidden', 'true');
+    }
+
+    function openResultModal(codes) {
+      resultModalCodes.innerHTML = '';
+
+      codes.forEach((code) => {
+        const li = document.createElement('li');
+        const text = document.createElement('span');
+        text.className = 'code-text';
+        text.textContent = code;
+
+        const copyButton = document.createElement('button');
+        copyButton.type = 'button';
+        copyButton.className = 'copy-btn';
+        copyButton.textContent = 'Copiar';
+        copyButton.addEventListener('click', async () => {
+          const originalText = copyButton.textContent;
+          const copied = await copyCode(code);
+          copyButton.textContent = copied ? 'Copiado' : 'No se pudo copiar';
+          setTimeout(() => {
+            copyButton.textContent = originalText;
+          }, 1200);
+        });
+
+        li.appendChild(text);
+        li.appendChild(copyButton);
+        resultModalCodes.appendChild(li);
+      });
+
+      resultModal.setAttribute('aria-hidden', 'false');
+    }
+
+    function resetSelectionState() {
+      selection = null;
+      isDragging = false;
+      dragStart = null;
+      manualSelectionEnabled = false;
+    }
+
+    function showCaptureStage() {
+      captureStage.style.display = '';
+      captureSelectBtn.style.display = '';
+      captureResetBtn.style.display = '';
+    }
+
+    function blobToDataUrl(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function drawImageOnCanvas(imageSource) {
+      const image = new Image();
+      image.decoding = 'async';
+
+      await new Promise((resolve, reject) => {
+        image.onload = resolve;
+        image.onerror = reject;
+        image.src = imageSource;
+      });
+
+      captureCanvas.width = image.width;
+      captureCanvas.height = image.height;
+      captureCtx.drawImage(image, 0, 0);
+      baseImageData = captureCtx.getImageData(0, 0, captureCanvas.width, captureCanvas.height);
+      clearSelectionOverlay();
+    }
+
+    function clearSelectionOverlay() {
+      if (!baseImageData) return;
+      captureCtx.putImageData(baseImageData, 0, 0);
+      if (!selection) return;
+
+      captureCtx.strokeStyle = '#f36f21';
+      captureCtx.lineWidth = 2;
+      captureCtx.setLineDash([6, 3]);
+      captureCtx.strokeRect(selection.x, selection.y, selection.width, selection.height);
+      captureCtx.setLineDash([]);
+    }
+
+    function normalizeRect(start, end) {
+      const x = Math.min(start.x, end.x);
+      const y = Math.min(start.y, end.y);
+      const width = Math.abs(end.x - start.x);
+      const height = Math.abs(end.y - start.y);
+      return { x, y, width, height };
+    }
+
+    function getCanvasPoint(event) {
+      const rect = captureCanvas.getBoundingClientRect();
+      const scaleX = captureCanvas.width / rect.width;
+      const scaleY = captureCanvas.height / rect.height;
+      return {
+        x: Math.max(0, Math.min(captureCanvas.width, (event.clientX - rect.left) * scaleX)),
+        y: Math.max(0, Math.min(captureCanvas.height, (event.clientY - rect.top) * scaleY)),
+      };
+    }
+
+    async function decodeBlob(blob, sourceLabel) {
+      if (!blob) {
+        captureStatus.textContent = `No se pudo preparar ${sourceLabel}.`;
+        return;
+      }
+
+      const formData = new FormData();
+      formData.append('image_file', blob, 'capture.png');
+
+      try {
+        const response = await fetch('/decode-capture', { method: 'POST', body: formData });
+        const data = await response.json();
+
+        renderCaptureCodes(data.codes || []);
+        if (data.codes && data.codes.length > 0) {
+          captureStatus.textContent = `Listo: ${data.codes.length} codigo(s) de 50 caracteres detectado(s). Si queres, tambien podes seleccionar una zona manualmente.`;
+          if (sourceLabel !== 'la zona seleccionada') {
+            openResultModal(data.codes);
+          }
+        } else if (sourceLabel === 'la zona seleccionada') {
+          captureStatus.textContent = 'No se detecto un codigo de 50 caracteres en la zona seleccionada. Podes volver a seleccionar otra area o hacer una nueva captura.';
+        } else {
+          captureStatus.textContent = 'No se detecto un codigo de 50 caracteres en la pantalla completa. Si hace falta, usa Seleccionar zona.';
+        }
+      } catch (error) {
+        captureStatus.textContent = 'Error de red al leer la captura.';
+        renderCaptureCodes([]);
+      }
+    }
+
+    async function applyCapturedBlob(blob, sourceLabel) {
+      resetSelectionState();
+      renderCaptureCodes([]);
+      showCaptureStage();
+      const dataUrl = await blobToDataUrl(blob);
+      await drawImageOnCanvas(dataUrl);
+      captureStatus.textContent = `Procesando ${sourceLabel}...`;
+      await decodeBlob(blob, sourceLabel);
+    }
+
+    async function readCapture() {
+      if (isReading || !baseImageData) return;
+      isReading = true;
+      captureStatus.textContent = 'Leyendo codigo de 50 caracteres...';
+
+      const blob = await new Promise((resolve) => captureCanvas.toBlob(resolve, 'image/png'));
+      await decodeBlob(blob, 'la captura');
+      isReading = false;
+    }
+
+    async function readSelection() {
+      if (isReading || !selection || !baseImageData) return;
+      isReading = true;
+      captureStatus.textContent = 'Leyendo zona seleccionada...';
+
+      const sx = Math.floor(selection.x);
+      const sy = Math.floor(selection.y);
+      const sw = Math.floor(selection.width);
+      const sh = Math.floor(selection.height);
+
+      const tempCanvas = document.createElement('canvas');
+      const upscale = 6;
+      tempCanvas.width = sw * upscale;
+      tempCanvas.height = sh * upscale;
+      const tempCtx = tempCanvas.getContext('2d');
+      tempCtx.imageSmoothingEnabled = false;
+      tempCtx.drawImage(captureCanvas, sx, sy, sw, sh, 0, 0, sw * upscale, sh * upscale);
+
+      const blob = await new Promise((resolve) => tempCanvas.toBlob(resolve, 'image/png'));
+      await decodeBlob(blob, 'la zona seleccionada');
+      manualSelectionEnabled = false;
+      isReading = false;
+    }
+
+    captureCanvas.addEventListener('pointerdown', (event) => {
+      if (!manualSelectionEnabled || !baseImageData || isReading) return;
+      isDragging = true;
+      dragStart = getCanvasPoint(event);
+      selection = { x: dragStart.x, y: dragStart.y, width: 1, height: 1 };
+      clearSelectionOverlay();
+    });
+
+    captureCanvas.addEventListener('pointermove', (event) => {
+      if (!manualSelectionEnabled || !isDragging || !dragStart) return;
+      const current = getCanvasPoint(event);
+      selection = normalizeRect(dragStart, current);
+      clearSelectionOverlay();
+    });
+
+    async function stopDragging() {
+      if (!manualSelectionEnabled || !isDragging) return;
+      isDragging = false;
+      dragStart = null;
+
+      if (!selection || selection.width <= 10 || selection.height <= 10) {
+        captureStatus.textContent = 'La seleccion es demasiado chica. Proba de nuevo.';
+        return;
+      }
+
+      await readSelection();
+    }
+
+    captureCanvas.addEventListener('pointerup', stopDragging);
+    captureCanvas.addEventListener('pointerleave', stopDragging);
+
+    captureSelectBtn.addEventListener('click', () => {
+      if (!baseImageData || isReading) return;
+      manualSelectionEnabled = true;
+      selection = null;
+      clearSelectionOverlay();
+      captureStatus.textContent = 'Arrastra sobre el canvas para seleccionar la zona a leer.';
+    });
+
+    captureStartBtn.addEventListener('click', async () => {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        captureStatus.textContent = 'Tu navegador no soporta captura de pantalla.';
+        return;
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { displaySurface: 'monitor', cursor: 'always' },
+          audio: false,
+        });
+
+        const video = document.createElement('video');
+        video.srcObject = stream;
+        video.muted = true;
+        await video.play();
+        await new Promise((resolve) => setTimeout(resolve, 150));
+
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = video.videoWidth;
+        tempCanvas.height = video.videoHeight;
+        const tempCtx = tempCanvas.getContext('2d');
+        tempCtx.drawImage(video, 0, 0);
+
+        video.pause();
+        stream.getTracks().forEach((t) => t.stop());
+
+        const blob = await new Promise((resolve) => tempCanvas.toBlob(resolve, 'image/png'));
+        captureStartBtn.style.display = 'none';
+        await applyCapturedBlob(blob, 'la captura del navegador');
+      } catch (error) {
+        captureStatus.textContent = 'No se pudo capturar la pantalla.';
+      }
+    });
+
+    captureResetBtn.addEventListener('click', () => {
+      closeResultModal();
+      baseImageData = null;
+      resetSelectionState();
+      captureCtx.clearRect(0, 0, captureCanvas.width, captureCanvas.height);
+      captureStage.style.display = 'none';
+      captureSelectBtn.style.display = 'none';
+      captureResetBtn.style.display = 'none';
+      captureStartBtn.style.display = '';
+      captureStatus.textContent = 'Todavia no hay captura.';
+      renderCaptureCodes([]);
+    });
+
+    resultModalCloseBtn.addEventListener('click', closeResultModal);
+    resultModal.addEventListener('click', (event) => {
+      if (event.target === resultModal) {
+        closeResultModal();
+      }
+    });
+  </script>
+</body>
+</html>
