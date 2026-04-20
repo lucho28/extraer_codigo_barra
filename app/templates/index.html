@@ -11,9 +11,9 @@
     <section class="panel result-panel">
       <h1>Lector de codigos de barra</h1>
       <h2>Captura de pantalla</h2>
-      <p>Hace click en Capturar pantalla, elegi la pantalla o ventana en el aviso del navegador y el sistema intentara leer automaticamente el codigo de barra de 50 caracteres. Si no lo detecta, podes usar Seleccionar zona.</p>
+      <p>Hace click en Capturar otra ventana. En el selector del navegador, elegi la ventana objetivo (distinta a esta app) y el sistema intentara leer automaticamente el codigo de barra de 50 caracteres. Si no lo detecta, podes usar Seleccionar zona.</p>
       <div class="capture-controls">
-        <button type="button" id="capture-start">Capturar pantalla</button>
+        <button type="button" id="capture-start">Capturar otra ventana</button>
         <button type="button" id="capture-select" class="btn-secondary" style="display:none">Seleccionar zona</button>
         <button type="button" id="capture-reset" class="btn-secondary" style="display:none">Nueva captura</button>
       </div>
@@ -200,6 +200,51 @@
       };
     }
 
+    function tryKeepAppFocus() {
+      try {
+        window.focus();
+      } catch (error) {
+        // Algunos navegadores bloquean focus programatico.
+      }
+
+      setTimeout(() => {
+        try {
+          window.focus();
+        } catch (error) {
+          // Intento de respaldo de focus.
+        }
+      }, 120);
+    }
+
+    async function requestWindowCapture() {
+      const constraints = {
+        video: {
+          displaySurface: 'window',
+          cursor: 'always',
+          selfBrowserSurface: 'exclude',
+        },
+        audio: false,
+      };
+
+      let captureController = null;
+      if (typeof window.CaptureController === 'function') {
+        captureController = new window.CaptureController();
+        constraints.controller = captureController;
+      }
+
+      const stream = await navigator.mediaDevices.getDisplayMedia(constraints);
+
+      if (captureController && typeof captureController.setFocusBehavior === 'function') {
+        try {
+          captureController.setFocusBehavior('no-focus-change');
+        } catch (error) {
+          // Si el navegador no soporta este modo, seguimos con fallback.
+        }
+      }
+
+      return stream;
+    }
+
     async function decodeBlob(blob, sourceLabel) {
       if (!blob) {
         captureStatus.textContent = `No se pudo preparar ${sourceLabel}.`;
@@ -320,10 +365,8 @@
       }
 
       try {
-        const stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { displaySurface: 'monitor', cursor: 'always' },
-          audio: false,
-        });
+        const stream = await requestWindowCapture();
+        tryKeepAppFocus();
 
         const video = document.createElement('video');
         video.srcObject = stream;

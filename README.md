@@ -44,8 +44,8 @@ Abrir en navegador:
 
 ## Uso rapido
 
-1. Hacer click en Capturar pantalla.
-2. Elegir la pantalla o ventana en el selector del navegador.
+1. Hacer click en Capturar otra ventana.
+2. Elegir la ventana objetivo en el selector del navegador.
 3. Esperar la deteccion automatica.
 4. Si no detecta, usar Seleccionar zona y marcar manualmente el codigo.
 5. Copiar el valor detectado.
